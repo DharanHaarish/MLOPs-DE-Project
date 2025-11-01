@@ -1,8 +1,11 @@
 import requests
 from datetime import datetime, timedelta
+from google.cloud import storage
+from google.oauth2 import service_account
 import os
 from dotenv import load_dotenv
 import logging
+import json
 
 load_dotenv()
 
@@ -20,6 +23,52 @@ logging.basicConfig(
 )
 
 logger = logging.getLogger(__name__)
+
+
+def get_gcs_client():
+
+    service_account_json = os.getenv("GCP_SERVICE_ACCOUNT_JSON")
+
+    if not service_account_json:
+        raise ValueError("GOOGLE_APPLICATION_CREDENTIALS environment variable is not set")
+    
+    credentials = json.loads(service_account_json)
+    credentials = service_account.Credentials.from_service_account_info(credentials)
+
+    return storage.Client(credentials=credentials, project=credentials.project_id)
+
+def upload_to_gcs(bucket_name, source_data, destination_blob_name):
+
+    try:
+        storage_client = get_gcs_client()
+        bucket = storage_client.bucket(bucket_name)
+        blob = bucket.blob(destination_blob_name)
+
+        blob.upload_from_string(
+            json.dumps(source_data, indent=4),
+            content_type="application/json"
+        )
+
+        logger.info(f"Uploaded to GCS: {destination_blob_name}")
+        return True
+    except Exception as e:
+        logger.error(f"Error uploading to GCS: {e}")
+        return False
+
+def upload_log_to_gcs(bucket_name, log_filename):
+
+    try:
+        storage_client = get_gcs_client()
+        bucket = storage_client.bucket(bucket_name)
+        blob = bucket.blob(f"logs/{log_filename}")
+
+        blob.upload_from_filename(log_filename)
+        logger.info(f"Uploaded log to GCS: {log_filename}")
+        return True
+    
+    except Exception as e:
+        logger.error(f"Error uploading log to GCS: {e}")
+        return False
 
 def fetch(
     q = "Artificial Intelligence",
@@ -54,7 +103,7 @@ def fetch(
 
     total_articles = 0
 
-    for page in range(1, 5):
+    for page in range(1, 2):
 
         logger.info(f"Fetching page {page}")
 
@@ -106,13 +155,28 @@ if __name__ == "__main__":
 
     try:
         data = fetch()
-        print(data)
         logger.info("Fetching Data Completed")
         logger.info("=" * 50)
+
+        bucket_name = os.getenv("GCS_BUCKET_NAME")
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+
+        data_filename = f"raw_data/fetch_dump_{timestamp}.json"
+        upload_to_gcs(bucket_name, data, data_filename)
+
+        log_uploaded = upload_log_to_gcs(bucket_name, log_filename)
+
+        if log_uploaded:
+
+            for handler in logger.handlers[:]:
+                handler.close()
+                logger.removeHandler(handler)
+            
+            try:
+                os.remove(log_filename)
+                print(f"Log file {log_filename} removed")
+            except Exception as e:
+                print(f"Error removing log file: {e}")
     
     except Exception as e:
         logger.error(f"Error: {e}")
-
-    logger.info("=" * 50)
-    logger.info("Fetching Data Ended")
-    logger.info("=" * 50)
